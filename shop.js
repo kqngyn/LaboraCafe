@@ -7,23 +7,23 @@
      3. the cart drawer, which hands off to Shopify's secure checkout
         — the only step that leaves this site
 
-   >>> SETUP: fill in the two values below and nothing else.
-       domain ................ Settings > Domains ("xxx.myshopify.com")
-       storefrontAccessToken . Settings > Apps and sales channels >
-                               Develop apps > create an app > Storefront
-                               API, with unauthenticated_read_product_listings
-                               and unauthenticated_write_checkouts scopes
+   Shopify's Buy Button SDK is not used. It drives the retired Checkout
+   API, which no longer exists on this store in any API version. This
+   file calls the Storefront GraphQL Cart API over plain fetch instead,
+   which is also ~200KB lighter.
+
+   The storefront access token below is meant to be public: it is read-only
+   on products and can only create carts. The Admin API token is the secret
+   one and must never appear in a page.
 
    Each button carries a data-product-handle; the product is looked up by
    that at load, so no variant id is copied by hand. The live price and
    availability then replace what is written in the HTML.
-
-   Until the two values are filled in the page still renders in full; only
-   the buttons say ordering isn't open yet.
    ============================================================ */
 var LABORA_SHOP = {
-  domain: "YOUR-STORE.myshopify.com",
-  storefrontAccessToken: "YOUR_STOREFRONT_ACCESS_TOKEN",
+  domain: "fft2z0-1z.myshopify.com",
+  storefrontAccessToken: "a9896cf769fa5f3469c0aac8d456e4d1",
+  apiVersion: "2025-01",
 };
 
 (function () {
@@ -97,8 +97,12 @@ var LABORA_SHOP = {
     }
   );
 
+
   /* ============================================================
      2 + 3. Cart and checkout
+
+     Shopify retired the old Checkout API, so this talks to the
+     Storefront GraphQL Cart API directly over fetch. No SDK.
      ============================================================ */
   var addButtons = Array.prototype.slice.call(
     document.querySelectorAll(".product__add")
@@ -113,9 +117,8 @@ var LABORA_SHOP = {
   var cartScrimEl = document.getElementById("cartScrim");
   var checkoutBtn = document.getElementById("cartCheckout");
 
-  var CHECKOUT_KEY = "laboraCheckoutId";
-  var client = null;
-  var checkout = null;
+  var CART_KEY = "laboraCartId";
+  var cart = null;
 
   function noteFor(button, message, isError) {
     var note = button.parentNode.querySelector(".product__note");
@@ -139,18 +142,97 @@ var LABORA_SHOP = {
     disableAll("Online ordering opens soon.");
     return;
   }
-  if (typeof ShopifyBuy === "undefined" || !ShopifyBuy.buildClient) {
-    disableAll("The cart couldn't load. Please refresh.");
+  if (typeof fetch !== "function" || typeof Promise !== "function") {
+    disableAll("Your browser is too old for our cart. Please update it.");
     return;
   }
 
-  client = ShopifyBuy.buildClient({
-    domain: LABORA_SHOP.domain,
-    storefrontAccessToken: LABORA_SHOP.storefrontAccessToken,
-  });
+  /* ---------- Storefront API ---------- */
+  var ENDPOINT =
+    "https://" +
+    LABORA_SHOP.domain +
+    "/api/" +
+    LABORA_SHOP.apiVersion +
+    "/graphql.json";
 
-  /* The SDK has returned prices as a bare string in older versions and as
-     {amount, currencyCode} in newer ones. Handle both. */
+  function gql(query, variables) {
+    return fetch(ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Shopify-Storefront-Access-Token": LABORA_SHOP.storefrontAccessToken,
+      },
+      body: JSON.stringify({ query: query, variables: variables || {} }),
+    })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function (body) {
+        /* A GraphQL request can answer 200 and still have failed. */
+        if (body.errors && body.errors.length) {
+          throw new Error(body.errors[0].message);
+        }
+        return body.data;
+      });
+  }
+
+  /* Everything the drawer needs, asked for the same way every time. */
+  var CART_FIELDS =
+    "id checkoutUrl totalQuantity " +
+    "cost { subtotalAmount { amount currencyCode } } " +
+    "lines(first: 50) { edges { node { id quantity " +
+    "merchandise { ... on ProductVariant { id title " +
+    "image { url altText } price { amount currencyCode } " +
+    "product { title } } } } } }";
+
+  /* userErrors are the caller's fault (a sold-out variant, a stale line id)
+     and arrive alongside a 200, so they have to be checked by hand. */
+  function unwrap(payload) {
+    if (!payload) throw new Error("no cart");
+    if (payload.userErrors && payload.userErrors.length) {
+      throw new Error(payload.userErrors[0].message);
+    }
+    return payload.cart;
+  }
+
+  function setCart(fresh) {
+    cart = fresh;
+    try {
+      if (fresh && fresh.id) localStorage.setItem(CART_KEY, fresh.id);
+    } catch (e) {}
+    renderCart();
+    return fresh;
+  }
+
+  function createCart() {
+    return gql(
+      "mutation { cartCreate { cart { " +
+        CART_FIELDS +
+        " } userErrors { field message } } }"
+    ).then(function (data) {
+      return setCart(unwrap(data.cartCreate));
+    });
+  }
+
+  function loadCart() {
+    var stored = null;
+    try {
+      stored = localStorage.getItem(CART_KEY);
+    } catch (e) {}
+    if (!stored) return createCart();
+
+    return gql(
+      "query($id: ID!) { cart(id: $id) { " + CART_FIELDS + " } }",
+      { id: stored }
+    ).then(function (data) {
+      /* Shopify returns null once a cart has been checked out or expired. */
+      if (!data.cart) return createCart();
+      return setCart(data.cart);
+    }, createCart);
+  }
+
+  /* ---------- Money ---------- */
   function money(price) {
     if (price == null) return "";
     var amount = typeof price === "object" ? price.amount : price;
@@ -174,34 +256,14 @@ var LABORA_SHOP = {
     return node;
   }
 
-  /* ---------- The checkout object is the cart ---------- */
-  function createCheckout() {
-    return client.checkout.create().then(function (fresh) {
-      checkout = fresh;
-      try {
-        localStorage.setItem(CHECKOUT_KEY, fresh.id);
-      } catch (e) {}
-      renderCart();
-      return fresh;
+  function lines() {
+    if (!cart || !cart.lines || !cart.lines.edges) return [];
+    return cart.lines.edges.map(function (edge) {
+      return edge.node;
     });
   }
 
-  function loadCheckout() {
-    var stored = null;
-    try {
-      stored = localStorage.getItem(CHECKOUT_KEY);
-    } catch (e) {}
-    if (!stored) return createCheckout();
-
-    return client.checkout.fetch(stored).then(function (existing) {
-      /* a completed checkout can't take new line items — start fresh */
-      if (!existing || existing.completedAt) return createCheckout();
-      checkout = existing;
-      renderCart();
-      return checkout;
-    }, createCheckout);
-  }
-
+  /* ---------- Products ---------- */
   /* handle -> variant id, filled in by hydrate() below */
   var variantFor = {};
 
@@ -214,19 +276,28 @@ var LABORA_SHOP = {
         var handle = button.getAttribute("data-product-handle");
         if (!handle) return null;
 
-        return client.product
-          .fetchByHandle(handle)
-          .then(function (product) {
-            var variant = product && product.variants && product.variants[0];
+        return gql(
+          "query($handle: String!) { product(handle: $handle) { title " +
+            "variants(first: 1) { edges { node { id availableForSale " +
+            "price { amount currencyCode } } } } } }",
+          { handle: handle }
+        )
+          .then(function (data) {
+            var product = data.product;
+            var edge =
+              product && product.variants && product.variants.edges[0];
+            var variant = edge && edge.node;
             if (!variant) throw new Error("no variant");
 
             variantFor[handle] = variant.id;
 
             var section = button.closest(".product");
             var priceEl = section && section.querySelector(".product__price");
-            if (priceEl && variant.price) priceEl.textContent = money(variant.price);
+            if (priceEl && variant.price) {
+              priceEl.textContent = money(variant.price);
+            }
 
-            if (!variant.available) {
+            if (!variant.availableForSale) {
               button.disabled = true;
               button.textContent = "Sold out";
             }
@@ -240,6 +311,7 @@ var LABORA_SHOP = {
     );
   }
 
+  /* ---------- Add / change quantity ---------- */
   function addToCart(button) {
     var handle = button.getAttribute("data-product-handle");
     var variantId = variantFor[handle];
@@ -247,18 +319,25 @@ var LABORA_SHOP = {
       noteFor(button, "This item isn't available online yet.", true);
       return;
     }
-    if (!checkout) return;
+    if (!cart) return;
 
     var label = button.textContent;
     button.disabled = true;
     button.textContent = "Adding…";
     noteFor(button, "");
 
-    client.checkout
-      .addLineItems(checkout.id, [{ variantId: variantId, quantity: 1 }])
-      .then(function (updated) {
-        checkout = updated;
-        renderCart();
+    gql(
+      "mutation($cartId: ID!, $lines: [CartLineInput!]!) { " +
+        "cartLinesAdd(cartId: $cartId, lines: $lines) { cart { " +
+        CART_FIELDS +
+        " } userErrors { field message } } }",
+      {
+        cartId: cart.id,
+        lines: [{ merchandiseId: variantId, quantity: 1 }],
+      }
+    )
+      .then(function (data) {
+        setCart(unwrap(data.cartLinesAdd));
         openCart();
       })
       .catch(function () {
@@ -276,60 +355,76 @@ var LABORA_SHOP = {
     });
   });
 
-  function setQuantity(lineItemId, quantity) {
-    if (!checkout) return;
+  function setQuantity(lineId, quantity) {
+    if (!cart) return;
     var op =
       quantity > 0
-        ? client.checkout.updateLineItems(checkout.id, [
-            { id: lineItemId, quantity: quantity },
-          ])
-        : client.checkout.removeLineItems(checkout.id, [lineItemId]);
-    op.then(function (updated) {
-      checkout = updated;
-      renderCart();
+        ? gql(
+            "mutation($cartId: ID!, $lines: [CartLineUpdateInput!]!) { " +
+              "cartLinesUpdate(cartId: $cartId, lines: $lines) { cart { " +
+              CART_FIELDS +
+              " } userErrors { field message } } }",
+            {
+              cartId: cart.id,
+              lines: [{ id: lineId, quantity: quantity }],
+            }
+          ).then(function (data) {
+            return unwrap(data.cartLinesUpdate);
+          })
+        : gql(
+            "mutation($cartId: ID!, $lineIds: [ID!]!) { " +
+              "cartLinesRemove(cartId: $cartId, lineIds: $lineIds) { cart { " +
+              CART_FIELDS +
+              " } userErrors { field message } } }",
+            { cartId: cart.id, lineIds: [lineId] }
+          ).then(function (data) {
+            return unwrap(data.cartLinesRemove);
+          });
+
+    op.then(setCart).catch(function () {
+      /* the line is gone or stale — re-read rather than guess */
+      loadCart();
     });
   }
 
+  /* ---------- Drawer contents ---------- */
   function renderCart() {
-    if (!checkout || !cartItemsEl) return;
-    var items = checkout.lineItems || [];
+    if (!cartItemsEl) return;
+    var items = lines();
 
     cartItemsEl.innerHTML = "";
-    var count = 0;
 
     items.forEach(function (item) {
-      count += item.quantity;
+      var variant = item.merchandise || {};
+      var name = (variant.product && variant.product.title) || variant.title;
+
       var row = el("div", "cart__item");
 
       var thumb = el("div", "cart__thumb");
-      if (item.variant && item.variant.image) {
+      if (variant.image && variant.image.url) {
         var img = new Image();
-        img.src = item.variant.image.src;
+        img.src = variant.image.url;
         img.alt = "";
         thumb.appendChild(img);
       }
       row.appendChild(thumb);
 
       var body = el("div", "cart__body");
-      body.appendChild(el("p", "cart__name", item.title));
-      if (
-        item.variant &&
-        item.variant.title &&
-        item.variant.title !== "Default Title"
-      ) {
-        body.appendChild(el("p", "cart__variant", item.variant.title));
+      body.appendChild(el("p", "cart__name", name));
+      if (variant.title && variant.title !== "Default Title") {
+        body.appendChild(el("p", "cart__variant", variant.title));
       }
 
       var qty = el("div", "cart__qty");
       var minus = el("button", "cart__qty-btn", "−");
       minus.type = "button";
-      minus.setAttribute("aria-label", "Decrease " + item.title);
+      minus.setAttribute("aria-label", "Decrease " + name);
       minus.addEventListener("click", function () {
         setQuantity(item.id, item.quantity - 1);
       });
       var plus = el("button", "cart__qty-btn", "+");
       plus.type = "button";
-      plus.setAttribute("aria-label", "Increase " + item.title);
+      plus.setAttribute("aria-label", "Increase " + name);
       plus.addEventListener("click", function () {
         setQuantity(item.id, item.quantity + 1);
       });
@@ -339,9 +434,7 @@ var LABORA_SHOP = {
       body.appendChild(qty);
       row.appendChild(body);
 
-      row.appendChild(
-        el("span", "cart__line-price", money(item.variant && item.variant.price))
-      );
+      row.appendChild(el("span", "cart__line-price", money(variant.price)));
       cartItemsEl.appendChild(row);
     });
 
@@ -349,11 +442,12 @@ var LABORA_SHOP = {
       cartItemsEl.appendChild(el("p", "cart__empty", "Your cart is empty."));
     }
 
+    var count = (cart && cart.totalQuantity) || 0;
     if (cartCountEl) cartCountEl.textContent = String(count);
     if (cartToggleEl) cartToggleEl.hidden = count === 0;
     if (cartSubtotalEl) {
       cartSubtotalEl.textContent = money(
-        checkout.subtotalPriceV2 || checkout.subtotalPrice
+        cart && cart.cost && cart.cost.subtotalAmount
       );
     }
     if (checkoutBtn) checkoutBtn.disabled = !items.length;
@@ -386,14 +480,14 @@ var LABORA_SHOP = {
   /* ---------- Handoff to Shopify ---------- */
   if (checkoutBtn) {
     checkoutBtn.addEventListener("click", function () {
-      if (!checkout || !checkout.webUrl) return;
+      if (!cart || !cart.checkoutUrl) return;
       checkoutBtn.disabled = true;
       checkoutBtn.textContent = "Taking you to checkout…";
-      window.location.href = checkout.webUrl;
+      window.location.href = cart.checkoutUrl;
     });
   }
 
-  loadCheckout()
+  loadCart()
     .then(hydrate)
     .catch(function () {
       disableAll("The cart couldn't load. Please refresh.");
