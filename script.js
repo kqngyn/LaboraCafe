@@ -150,7 +150,7 @@
   var layers  = Array.prototype.slice.call(document.querySelectorAll(".hero__layer"));
   var panels  = Array.prototype.slice.call(document.querySelectorAll(".panel"));
   var dots    = Array.prototype.slice.call(document.querySelectorAll(".dot"));
-  var DEFAULT = "menu";
+  var DEFAULT = "shop";
 
   var isDesktop = window.matchMedia("(hover: hover) and (min-width: 769px)");
 
@@ -210,7 +210,7 @@
   });
 
   hero.addEventListener("mouseleave", function () {
-    if (isDesktop.matches) setActive(DEFAULT, false);  // back to default (Menu)
+    if (isDesktop.matches) setActive(DEFAULT, false);  // back to default (Shop)
   });
 
   /* ---------- Mobile: carousel ---------- */

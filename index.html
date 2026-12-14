@@ -142,16 +142,6 @@
          one fades in. Videos lazy-load; gradients show until files exist.
          Swap href="#" for /menu, /about, etc. when inner pages exist. -->
       <div class="hero__media">
-        <div class="hero__layer" data-section="menu">
-          <video
-            class="hero__video"
-            muted
-            loop
-            playsinline
-            preload="none"
-            data-video="assets/videos/menu.mov"
-          ></video>
-        </div>
         <div class="hero__layer" data-section="shop">
           <video
             class="hero__video"
@@ -160,6 +150,16 @@
             playsinline
             preload="none"
             data-video="assets/videos/labora_shop.mov"
+          ></video>
+        </div>
+        <div class="hero__layer" data-section="menu">
+          <video
+            class="hero__video"
+            muted
+            loop
+            playsinline
+            preload="none"
+            data-video="assets/videos/menu.mov"
           ></video>
         </div>
         <div class="hero__layer" data-section="about">
@@ -206,6 +206,14 @@
 
       <!-- The 5 columns -->
       <div class="hero__track">
+        <a class="panel" data-section="shop" href="/shop">
+          <div class="panel__content">
+            <h2 class="panel__title">SHOP</h2>
+            <p class="panel__sub">Matcha, bottles and everyday goods.</p>
+            <span class="panel__more">Shop now&hellip;</span>
+          </div>
+        </a>
+
         <a class="panel" data-section="menu" href="/menu">
           <div class="panel__content">
             <h2 class="panel__title">MENU</h2>
@@ -213,14 +221,6 @@
               Discover what&rsquo;s brewing in the store.
             </p>
             <span class="panel__more">View more&hellip;</span>
-          </div>
-        </a>
-
-        <a class="panel" data-section="shop" href="/shop">
-          <div class="panel__content">
-            <h2 class="panel__title">SHOP</h2>
-            <p class="panel__sub">Matcha, bottles and everyday goods.</p>
-            <span class="panel__more">Shop now&hellip;</span>
           </div>
         </a>
 
@@ -260,8 +260,8 @@
 
     <!-- Mobile carousel dots (hidden on desktop) -->
     <div class="dots" id="dots" aria-hidden="true">
-      <button class="dot is-active" data-index="0" aria-label="Menu"></button>
-      <button class="dot" data-index="1" aria-label="Shop"></button>
+      <button class="dot is-active" data-index="0" aria-label="Shop"></button>
+      <button class="dot" data-index="1" aria-label="Menu"></button>
       <button class="dot" data-index="2" aria-label="About"></button>
       <button class="dot" data-index="3" aria-label="Careers"></button>
       <button class="dot" data-index="4" aria-label="Locations"></button>
